@@ -1,4 +1,4 @@
-const CACHE = 'iq-danielpaz-v1';
+const CACHE = 'iq-danielpaz-v2';
 const ASSETS = [
   './index.html',
   './manifest.json'

@@ -531,6 +531,7 @@
 
   <div style="text-align:center; margin-top:10px;">
     <button class="btn btn-green" id="breath-btn" onclick="startBreath()">▶ Iniciar respiración</button>
+    <button id="breath-sound-btn" type="button" onclick="toggleBreathSound()" style="display:block; margin:8px auto 0; background:none; border:1px solid var(--muted); color:var(--muted); border-radius:8px; padding:5px 12px; font-size:12px; cursor:pointer;">🔊 Sonido: activado</button>
   </div>
 </div>
 
@@ -662,10 +663,100 @@
     {label:'EXHALA', dur:4, cls:'exhale'},
   ];
 
+  // SONIDO DE RESPIRACIÓN (Web Audio API — sintetizado, sin archivos, funciona offline)
+  let breathAudioOn = (localStorage.getItem('breathSound') !== 'off');
+  let breathAudioCtx = null, breathPad = null, breathPadGain = null;
+
+  function updateBreathSoundBtn() {
+    const b = document.getElementById('breath-sound-btn');
+    if (b) {
+      b.textContent = breathAudioOn ? '🔊 Sonido: activado' : '🔇 Sonido: silenciado';
+      b.style.opacity = breathAudioOn ? '1' : '0.55';
+    }
+  }
+  function toggleBreathSound() {
+    breathAudioOn = !breathAudioOn;
+    localStorage.setItem('breathSound', breathAudioOn ? 'on' : 'off');
+    updateBreathSoundBtn();
+    if (!breathAudioOn) stopBreathPad();
+    else if (breathTimer) startBreathPad();
+  }
+  function ensureAudioCtx() {
+    if (!breathAudioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      breathAudioCtx = new AC();
+    }
+    if (breathAudioCtx.state === 'suspended') breathAudioCtx.resume();
+    return breathAudioCtx;
+  }
+  // Drone ambiental suave de fondo durante toda la sesión
+  function startBreathPad() {
+    const ctx = ensureAudioCtx();
+    if (!ctx || breathPad) return;
+    breathPadGain = ctx.createGain();
+    breathPadGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    breathPadGain.gain.exponentialRampToValueAtTime(0.07, ctx.currentTime + 2.5);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass'; filter.frequency.value = 600;
+    breathPadGain.connect(filter); filter.connect(ctx.destination);
+    const o1 = ctx.createOscillator(); o1.type = 'sine'; o1.frequency.value = 110;       // A2
+    const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = 110 * 1.5;  // E3 (quinta)
+    o2.detune.value = -4;
+    o1.connect(breathPadGain); o2.connect(breathPadGain);
+    o1.start(); o2.start();
+    breathPad = { o1, o2 };
+  }
+  function stopBreathPad() {
+    if (!breathAudioCtx || !breathPad) return;
+    const ctx = breathAudioCtx, g = breathPadGain;
+    g.gain.cancelScheduledValues(ctx.currentTime);
+    g.gain.setValueAtTime(Math.max(g.gain.value, 0.0001), ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.2);
+    const p = breathPad; breathPad = null;
+    setTimeout(() => { try { p.o1.stop(); p.o2.stop(); } catch (e) {} }, 1400);
+  }
+  // Tono que guía cada fase: inhala sube, exhala baja, hold neutro
+  function breathCue(phase) {
+    if (!breathAudioOn) return;
+    const ctx = ensureAudioCtx(); if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = 'sine';
+    let f0, f1;
+    if (phase === 'INHALA') { f0 = 330; f1 = 494; }       // sube  E4 -> B4
+    else if (phase === 'EXHALA') { f0 = 494; f1 = 330; }  // baja  B4 -> E4
+    else { f0 = 392; f1 = 392; }                          // hold neutro G4
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.linearRampToValueAtTime(f1, now + 1.6);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.11, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 2.2);
+    osc.connect(g); g.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 2.3);
+  }
+  // Acorde suave de cierre al completar los 3 ciclos
+  function breathCompleteCue() {
+    if (!breathAudioOn) return;
+    const ctx = ensureAudioCtx(); if (!ctx) return;
+    [523.25, 659.25, 783.99].forEach((f, i) => {          // C5 - E5 - G5
+      const now = ctx.currentTime + i * 0.12;
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.09, now + 0.1);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.6);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(now); o.stop(now + 1.8);
+    });
+  }
+  updateBreathSoundBtn();
+
   function startBreath() {
     if (breathTimer) return;
     breathCycle = 0; breathPhaseIdx = 0; breathSecond = 0;
     document.getElementById('breath-btn').disabled = true;
+    if (breathAudioOn) startBreathPad();
     runBreathPhase();
   }
 
@@ -677,12 +768,15 @@
       document.getElementById('breath-btn').disabled = false;
       updateDots(3);
       breathTimer = null;
+      breathCompleteCue();
+      stopBreathPad();
       return;
     }
     const p = PHASES[breathPhaseIdx];
     const circle = document.getElementById('breath-circle');
     circle.className = 'breath-circle ' + p.cls;
     document.getElementById('breath-phase').textContent = p.label;
+    breathCue(p.label);
     breathSecond = p.dur;
     circle.textContent = breathSecond;
     breathTimer = setInterval(() => {
