@@ -1,7 +1,8 @@
-const CACHE = 'iq-danielpaz-v2';
+const CACHE = 'iq-danielpaz-v3';
 const ASSETS = [
   './index.html',
-  './manifest.json'
+  './manifest.json',
+  './plan.html'
 ];
 
 self.addEventListener('install', e => {
